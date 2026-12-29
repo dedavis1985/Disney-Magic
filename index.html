@@ -839,8 +839,8 @@ adventures().forEach(a=>{syncLL(a);syncBookings(a)});persist();renderHome();
 (()=>{
 const companion=location.hash.startsWith('#adventure=');const role='disney',peer=role==='life'?'disney':'life',base='https://dgawzvjcnmipigexomxz.supabase.co',key='sb_publishable_BFNqTx3D-_o0zRLOpIu9aQ_coChgbQl',store='magic-bridge-cloud-test-v2:'+role;
 let session=null;try{session=JSON.parse(localStorage.getItem(store)||'null')}catch{}
-const panel=document.createElement('details');panel.style.cssText='margin:16px auto 24px;max-width:720px;padding:15px;border:1px solid #b8a9cf;border-radius:16px;background:#faf7ff;color:#40365e';panel.innerHTML=`<summary style="font-weight:800">✨ Magic Bridge · Sync settings</summary><p>Sync dated Disney adventures and preparation tasks only.</p><form data-login><label>Email <input type="email" autocomplete="username" required style="width:100%"></label><label>Password <input type="password" autocomplete="current-password" required style="width:100%"></label><button class="btn secondary" type="submit">Sign in</button></form><div data-actions hidden><button class="btn secondary" data-send>Sync now</button> <button class="btn secondary" data-check>Check access</button> <button class="btn secondary" data-out>Sign out</button></div><p data-status aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>`;document.getElementById('home').querySelector('input#restore').closest('.panel').appendChild(panel);
-const q=s=>panel.querySelector(s),status=q('[data-status]');function show(msg){status.textContent=msg}function ui(){q('[data-login]').hidden=!!session;q('[data-actions]').hidden=!session;show(session?'Signed in locally. Check access to verify access.':'Sign in with your Magic Bridge user account.');}function save(s){session=s;if(s)localStorage.setItem(store,JSON.stringify(s));else localStorage.removeItem(store);}
+const panel=document.createElement('details');panel.style.cssText='margin:16px auto 24px;max-width:720px;padding:15px;border:1px solid #b8a9cf;border-radius:16px;background:#faf7ff;color:#40365e';panel.innerHTML=`<summary style="font-weight:800">✨ Magic Bridge · Sync settings</summary><p>Sync dated adventures, preparation tasks and passholder summaries.</p><form data-login><label>Email <input type="email" autocomplete="username" required style="width:100%"></label><label>Password <input type="password" autocomplete="current-password" required style="width:100%"></label><button class="btn secondary" type="submit">Sign in</button></form><div data-actions hidden><button class="btn secondary" data-send>Sync now</button> <button class="btn secondary" data-check>Check access</button> <button class="btn secondary" data-out>Sign out</button></div><p data-status aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>`;document.getElementById('home').querySelector('input#restore').closest('.panel').appendChild(panel);
+const q=s=>panel.querySelector(s),status=q('[data-status]');let passBridgeStatus='';function show(msg){status.textContent=msg+(msg.startsWith('Connected')&&passBridgeStatus?' · '+passBridgeStatus:'')}function ui(){q('[data-login]').hidden=!!session;q('[data-actions]').hidden=!session;show(session?'Signed in locally. Check access to verify access.':'Sign in with your Magic Bridge user account.');}function save(s){session=s;if(s)localStorage.setItem(store,JSON.stringify(s));else localStorage.removeItem(store);}
 async function req(path,method='GET',body,token,prefer){const h={apikey:key,'Content-Type':'application/json'};if(token)h.Authorization='Bearer '+token;if(prefer)h.Prefer=prefer;const r=await fetch(base+path,{method,headers:h,body:body===undefined?undefined:JSON.stringify(body)});const t=await r.text();let d;try{d=JSON.parse(t)}catch{d=t}if(!r.ok)throw Error(d?.msg||d?.message||d?.error_description||('HTTP '+r.status));return d;}
 async function auth(){if(!session)throw Error('Sign in first');if(session.expires_at*1000<Date.now()+60000){try{save(await req('/auth/v1/token?grant_type=refresh_token','POST',{refresh_token:session.refresh_token}))}catch(e){if(/invalid refresh token|refresh token not found|already used/i.test(e.message)){save(null);ui()}throw e}}return session.access_token;}
 let busy=false;async function run(fn){if(busy)return;busy=true;panel.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn()}catch(e){show('Sync failed: '+e.message)}finally{busy=false;panel.querySelectorAll('button').forEach(b=>b.disabled=false)}}
@@ -851,8 +851,29 @@ const validDate=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x);const safe
 async function read(id,token){let rows=await req(endpoint+'?select=payload&owner_id=eq.'+session.user.id+'&item_type=eq.preparation&item_id=eq.'+id,'GET',undefined,token);return rows[0]?.payload;}
 async function write(id,payload,token){await req(endpoint+'?on_conflict=owner_id,item_type,item_id','POST',{owner_id:session.user.id,item_type:'preparation',item_id:id,payload,updated_at:new Date().toISOString()},token,'resolution=merge-duplicates,return=minimal')}
 const queueKey='magic-bridge-v3-queue:'+role;let queue={};try{queue=JSON.parse(localStorage.getItem(queueKey)||'{}')}catch{}function storeQueue(){localStorage.setItem(queueKey,JSON.stringify(queue))}
+
+const passVisitsId='__magic_bridge_passholder_visits_v1__',passFinanceId='__magic_bridge_passholder_finance_v1__';
+let passLast='',passOwner='';
+async function syncPassholder(token){
+ try{
+  if(passOwner!==session.user.id){passOwner=session.user.id;passLast=''}
+
+  if(companion||location.hash.startsWith('#adventure=')||!window.passDisneySnapshot)return;
+  const payload=window.passDisneySnapshot(), remote=await read(passVisitsId,token);
+  // An empty installation must not wipe a populated visit history.
+  if(payload.chapters.length||payload.visits.length||!remote?.chapters?.length&&!remote?.visits?.length){
+   const serial=JSON.stringify(payload);
+   if(serial!==JSON.stringify(remote)){await write(passVisitsId,payload,token)}passLast=serial;
+  }
+  const finances=await read(passFinanceId,token);window.passDisneyReceive?.(finances);
+  passBridgeStatus='Passholder visits synced';
+
+ }catch(e){passBridgeStatus='Passholder sync failed: '+e.message}
+}
+
 let last='',timer;function schedule(){clearTimeout(timer);timer=setTimeout(()=>{if(session)run(sync)},700)}
 async function sync(){const token=await auth();if(companion||location.hash.startsWith('#adventure=')){await loadCompanion(token);return;}if(role==='disney'){
+ await syncPassholder(token);
  const all=adventures();let bookingReconciled=false;for(const a of all){if(a.bookingAutomationV1)continue;a.bookingAutomationV1=true;bookingReconciled=true;const t=(a.tasks||[]).find(t=>t.done&&String(t.label||'').trim().toLowerCase()==='book park reservation');if(t&&a.reservation!=='Not required'&&(a.reservation!=='Booked'||a.status==='Dreaming'))advBookingStatus(a,t);}const commands=await read(completion,token)||{};let changed=bookingReconciled;for(const a of all)for(const t of a.tasks||[]){const c=commands[safeId(a.id)+'/'+safeId(t.id)];if(c&&c.stamp>(t.bridgeStamp||0)){const wasDone=!!t.done;t.done=!!c.done;if(wasDone!==t.done)advBookingStatus(a,t);t.bridgeStamp=c.stamp;changed=true}}if(changed){persist();if(window.activeSection==='adventures')advOpen(advSelected,advEditing);else if(document.getElementById('home').classList.contains('active'))renderHome()}
  const items=all.filter(a=>validDate(a.start)&&!['Dreaming','Cancelled','Completed'].includes(a.status)).map(a=>({id:a.id,title:a.title,start:a.start,end:validDate(a.end)?a.end:a.start,destination:a.destination,record:JSON.parse(JSON.stringify(a)),tasks:(a.tasks||[]).filter(t=>validDate(t.due)).map(t=>({id:t.id,label:t.label,due:t.due,done:!!t.done,stamp:t.bridgeStamp||0}))}));const serial=JSON.stringify(items);if(serial!==last){await write(snapshot,{items},token);last=serial}show('Connected · '+items.length+' adventures · '+items.reduce((n,a)=>n+a.tasks.length,0)+' preparation tasks · Last sync '+new Date().toLocaleTimeString());
  }else{
@@ -882,4 +903,95 @@ if(companion){mountCompanion();}if(session)schedule();window.addEventListener('f
 })();
 function bridgeOpenLink(){if(location.hash.startsWith('#adventure='))window.magicBridgeSchedule?.();}
 window.addEventListener('hashchange',()=>location.reload());bridgeOpenLink();
-</script></body></html>
+</script><style id="passholder-value-style">
+.pv-hero,.pv-membership{background:linear-gradient(145deg,#233655,#514477 68%,#796593);color:white;border-radius:20px;padding:18px;margin:10px 0 16px}.pv-hero .tag{color:#f4d6a0}.pv-hero h1,.pv-membership h3{margin:8px 0;color:white}.pv-hero p,.pv-membership small,.pv-membership span{color:#f8f0ff}.pv-visit,.pv-purchase{padding:12px 0;border-top:1px solid #c9bcdb;overflow-wrap:anywhere}.pv-visit h4,.pv-visit p,.pv-purchase p{margin:5px 0}.pv-parks p{margin:10px 0}.pv-parks p b{float:right}.pv-parks span,.pv-bar{display:block;height:7px;background:#d8cce7;border-radius:8px;overflow:hidden;margin-top:6px}.pv-parks i,.pv-bar i{display:block;height:100%;background:#9d78bd;border-radius:8px}.pv-wallet{border:1px solid #ad99be;border-radius:16px;background:var(--card,#fff);margin:12px 0;min-width:0;overflow:hidden;max-width:100%}.pv-wallet>summary{padding:13px;background:linear-gradient(135deg,#283451,#665185);color:white!important;cursor:pointer;display:flex!important;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.pv-wallet>summary:after{content:"↕";margin-left:auto}.pv-body{padding:12px;min-width:0;overflow-wrap:anywhere}.pv-body label,.pv-body select{display:block;max-width:100%}.pv-body select{width:100%;padding:10px;margin:7px 0;border:1px solid #c7b8d9;border-radius:10px}.pv-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}.pv-metric{border:1px solid #c8bed7;border-radius:12px;padding:10px;min-width:0}.pv-metric small,.pv-metric strong,.pv-purchase small{display:block}.pv-metric strong{font-size:1.1rem;margin-top:5px}.pv-value{border:1px solid #b7a4cf;border-radius:14px;padding:13px;margin:12px 0}.pv-value h2{margin:4px 0}.pv-section{margin-top:15px;padding-top:12px;border-top:1px solid #c9bcdb}.pv-actions{display:flex;gap:7px;flex-wrap:wrap}.pv-actions .btn{flex:1 1 120px;width:auto!important;margin:3px 0;white-space:normal}.pv-body .btn{white-space:normal;max-width:100%;overflow-wrap:anywhere}.pv-body details{margin:12px 0}
+</style>
+<script id="passholder-value-core">
+/* Passholder HQ v1 — shared pure calculation helpers */
+window.PassValueCore=(()=>{
+ const parks=['Magic Kingdom','EPCOT','Hollywood Studios','Animal Kingdom'];
+ const categories=['Dining','Merchandise','Resort','Special event','Lightning Lane','Parking','Transportation','Other'];
+ const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&!isNaN(Date.parse(d+'T12:00:00Z'))&&new Date(d+'T12:00:00Z').toISOString().slice(0,10)===d;
+ const amount=x=>x==null||x===''||!Number.isFinite(+x)||+x<0?null:Math.round(+x*100)/100;
+ const round=x=>Math.round((x+Number.EPSILON)*100)/100;
+ const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+ const money=x=>x==null?'Not set':new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(x);
+ const normalizePark=p=>parks.find(x=>x.toLowerCase()===String(p||'').trim().toLowerCase());
+ function buildVisits(adventures,overrides,now=today()){
+  const map=new Map();
+  function add(date,park,title,manual=false){if(!validDate(date)||date>now||!normalizePark(park))return;park=normalizePark(park);const key=date+'|'+park,ov=overrides[key]||{};if(ov.mode==='excluded')return;
+   const old=map.get(key);if(old){if(title&&!old.titles.includes(title))old.titles.push(title);return}
+   map.set(key,{date,park,admission:ov.mode==='event'?'event':'pass',manual,titles:title?[title]:[]});
+  }
+  for(const a of adventures||[]){if(a.status==='Cancelled'||a.status==='Dreaming')continue;
+   for(const d of a.days||[]){if(d.finished||(a.status==='Completed'&&(d.entries||[]).length))add(d.date,d.park,a.title)}
+  }
+  for(const [k,v] of Object.entries(overrides||{})){if(v.manual){const [date,park]=k.split('|');add(date,park,'Manual visit',true)}}
+  return [...map.values()].sort((a,b)=>b.date.localeCompare(a.date)||a.park.localeCompare(b.park));
+ }
+ function snapshot(chapters,adventures,overrides,dayValues,now=today()){
+  const visits=buildVisits(adventures,overrides,now), future=new Set();
+  for(const a of adventures||[]){if(!['Booked','In Progress'].includes(a.status)||!parks.some(p=>String(a.destination||'').toLowerCase().includes(p.toLowerCase())))continue;
+   const dates=String(a.llDays||'').split(',').map(d=>d.trim()).filter(validDate);
+   if(!dates.length&&a.start===(a.end||a.start)&&validDate(a.start))dates.push(a.start);
+   for(const d of dates)if(d>now)future.add(d);
+  }
+  return {version:1,chapters:(chapters||[]).filter(c=>validDate(c.start)&&validDate(c.end)&&c.start<=c.end).map(c=>({id:String(c.id),name:String(c.name||'Pass year'),start:c.start,end:c.end,closed:!!c.closed})),visits,dayValues:Object.fromEntries(Object.entries(dayValues||{}).filter(([d])=>visits.some(v=>v.date===d)).map(([d,x])=>[d,{admission:amount(x.admission),parking:amount(x.parking)}])),future:[...future].sort()};
+ }
+ function report(chapter,snap,config={},purchases=[]){
+  const within=d=>d>=chapter.start&&d<=chapter.end;
+  const visits=(snap.visits||[]).filter(v=>within(v.date)),passVisits=visits.filter(v=>v.admission==='pass'),days=[...new Set(passVisits.map(v=>v.date))].sort(),parkCounts=Object.fromEntries(parks.map(p=>[p,passVisits.filter(v=>v.park===p).length]));
+  const rate=amount(config.ticket),full=amount(config.full),paid=amount(config.paid),renewal=amount(config.renewal);
+  let admission=0,parking=0,unknown=0;
+  for(const d of days){const x=(snap.dayValues||{})[d]||{},v=amount(x.admission)??rate;if(v===null)unknown++;else admission+=v;parking+=amount(x.parking)||0}
+  const rows=purchases.filter(p=>within(p.date)&&p.valid!==false),spent=round(rows.reduce((n,p)=>n+(amount(p.amount)||0),0)),discounts=round(rows.filter(p=>p.category!=='Parking').reduce((n,p)=>n+(amount(p.savings)||0),0));
+  const giftSpent=round(rows.reduce((n,p)=>n+Math.min(amount(p.amount)||0,amount(p.giftAmount)||0),0)),cashSpent=round(spent-giftSpent);
+  const total=round(admission+parking+discounts),future=(snap.future||[]).filter(within),byCategory=Object.fromEntries(categories.map(c=>[c,round(rows.filter(p=>p.category===c).reduce((n,p)=>n+(amount(p.amount)||0),0))]));
+  return {days:days.length,visits:passVisits.length,eventVisits:visits.length-passVisits.length,parkCounts,admission:round(admission),parking:round(parking),discounts,spent,giftSpent,cashSpent,total,unknown,full,paid,renewal,rate,costPerDay:full!==null&&days.length?round(full/days.length):null,personalPerDay:paid!==null&&days.length?round(paid/days.length):null,personalTotal:paid!==null?round(paid+cashSpent):null,net:full!==null?round(total-full):null,pct:full>0?total/full*100:null,breakEven:full!==null&&rate>0?Math.max(0,Math.ceil((full-total)/rate)):null,renewalDays:renewal!==null&&rate>0?Math.ceil(renewal/rate):null,future:future.length,projected:rate!==null?round(total+future.length*rate):null,byCategory};
+ }
+ return {parks,categories,validDate,amount,round,today,money,buildVisits,snapshot,report};
+})();
+
+</script>
+<script id="passholder-value-ui">
+(()=>{
+ const C=PassValueCore;
+ const opts=()=>data.passholderValue??={overrides:{},dayValues:{}};
+ const state=()=>{const x=opts();x.overrides??={};x.dayValues??={};return x};
+ let finance=state().financeSummary||null,selected='',lastSync=state().financeSyncedAt||'';
+ const snapshot=()=>C.snapshot(chapters(),adventures(),state().overrides,state().dayValues);
+ window.passDisneySnapshot=snapshot;
+ window.passDisneyReceive=(remote)=>{const prev=JSON.stringify(finance);finance=remote?.version===1?remote:null;lastSync=new Date().toLocaleTimeString();if(prev!==JSON.stringify(finance)){state().financeSummary=finance;state().financeSyncedAt=lastSync;persist()}if(prev!==JSON.stringify(finance)&&window.activeSection==='passholder'&&document.getElementById('detail').classList.contains('active')&&!document.querySelector('#pvDisneyForm:focus-within'))display()};
+ const money=C.money,fmt=advDate;
+ const safe=esc;
+ const pickChapter=s=>s.chapters.find(x=>x.id===selected)||s.chapters.find(x=>x.start<=C.today()&&C.today()<=x.end)||s.chapters.at(-1);
+ function metric(title,val){return '<div class="stat"><b>'+safe(val)+'</b><small>'+safe(title)+'</small></div>'}
+ function display(){
+  const s=snapshot(),c=pickChapter(s);if(c)selected=c.id;
+  const f=finance?.years?.find(x=>x.id===c?.id),r=c?C.report(c,s,f?.config||{},[]):null;
+  const records=(c?s.visits.filter(v=>v.date>=c.start&&v.date<=c.end):s.visits);
+  const unassigned=s.visits.filter(v=>!s.chapters.some(c=>v.date>=c.start&&v.date<=c.end)).length;
+  const root=document.getElementById('detailbody');
+  root.innerHTML='<div class="pv-hero"><div class="tag">🎟️ Membership</div><h1>Passholder HQ</h1><p>Your park days, pass value & Disney Wrapped.</p></div>'+
+  '<div class="panel"><h3>Pass year</h3>'+(s.chapters.length?'<select class="field" onchange="pvDisneySelect(this.value)">'+s.chapters.map(x=>'<option value="'+safe(x.id)+'" '+(x.id===selected?'selected':'')+'>'+safe(x.name)+' · '+safe(x.start)+' – '+safe(x.end)+(x.closed?' · archived':'')+'</option>').join('')+'</select>':'<p>Create your pass year using your real activation and expiration dates.</p>')+'<button class="btn secondary" onclick="openSection(\'book\')">📖 Manage pass years in Our Book of Magic</button>'+(unassigned?'<p class="note">'+unassigned+' park log(s) outside any pass year; create or correct dates to include them.</p>':'')+'</div>'+
+  (r?'<div class="panel"><h3>✨ Disney Wrapped</h3><div class="statgrid">'+metric('Admission days',r.days)+metric('Individual park visits',r.visits)+metric('Separate-event park logs',r.eventVisits)+metric('Pass cost per day',money(r.costPerDay))+metric('Estimated admission',money(r.admission))+metric('Parking avoided',money(r.parking))+metric('Receipt discounts',f?money(f.report?.discounts):'Awaiting QueenOS')+metric('Total value',money(r.total+(f?.report?.discounts||0)))+'</div><p class="note">'+(r.unknown?r.unknown+' day(s) still need a ticket estimate. ':'')+'Park hops count as one admission day. '+(f?'Finance data from QueenOS · '+safe(lastSync||'last saved snapshot'):'Set the full pass price, personal contribution and default ticket estimate in QueenOS.')+'</p>'+(f?'<p>Tracked purchases: <b>'+money(f.report?.spent)+'</b> · Gift card tender: <b>'+money(f.report?.giftSpent)+'</b> · Personally paid for pass: <b>'+money(f.config.paid)+'</b></p>':'')+'<div class="pv-parks">'+C.parks.map(p=>'<p>'+safe(p)+' <b>'+r.parkCounts[p]+'</b><span><i style="width:'+(r.visits?100*r.parkCounts[p]/Math.max(1,r.visits):0)+'%"></i></span></p>').join('')+'</div><p class="note">Explicit upcoming booked park dates: '+r.future+'</p></div>':'')+
+  '<div class="panel" id="pvDisneyForm"><h3>Record a past visit</h3><p class="note">Park Companion automatically imports finished park days (and logged days on completed adventures). Add missing visits here; mark special-event-only days below.</p><label>Date<input class="field" type="date" id="pvDate" max="'+C.today()+'" value="'+C.today()+'"></label><label>Park<select class="field" id="pvPark">'+C.parks.map(p=>'<option>'+safe(p)+'</option>').join('')+'</select></label><label>Admission<select class="field" id="pvMode"><option value="pass">Annual pass</option><option value="event">Separately ticketed event only</option></select></label><button class="btn" onclick="pvDisneyAdd()">Record visit</button></div>'+
+  '<div class="panel"><h3>Visit history</h3><p class="note">Daily ticket and parking overrides apply once per date, not per park. Only record parking when you actually avoided a parking fee.</p>'+
+  (records.length?records.map(v=>{let k=v.date+'|'+v.park, x=state().dayValues[v.date]||{};return '<div class="pv-visit"><h4>'+safe(fmt(v.date))+' · '+safe(v.park)+'</h4><p>'+safe(v.titles.join(', '))+' · '+(v.admission==='event'?'Event only':'Annual pass')+'</p><button class="btn secondary mini" data-pvkey="'+safe(k)+'" onclick="pvDisneyMode(this.dataset.pvkey)">'+(v.admission==='event'?'Count as pass day':'Separate-event only')+'</button> <button class="btn secondary mini" data-pvdate="'+safe(v.date)+'" onclick="pvDisneyDay(this.dataset.pvdate)">Day value'+(x.admission!=null||x.parking!=null?' · set':'')+'</button> <button class="btn danger mini" data-pvkey="'+safe(k)+'" onclick="pvDisneyExclude(this.dataset.pvkey)">Exclude</button></div>'}).join(''):'<p>No eligible dated park logs yet.</p>')+
+  Object.entries(state().overrides).filter(([k,v])=>v.mode==='excluded'&&(!c||k.slice(0,10)>=c.start&&k.slice(0,10)<=c.end)).map(([k])=>'<p>Excluded: '+safe(k.replace('|',' · '))+' <button class="btn secondary mini" data-pvkey="'+safe(k)+'" onclick="pvDisneyRestore(this.dataset.pvkey)">Restore</button></p>').join('')+'</div>'+
+  '<div class="panel"><button class="btn secondary" onclick="window.magicBridgeSchedule?.()">Sync to QueenOS</button><p class="note">Magic Bridge uses your existing login in each app. '+(lastSync?'Last successful passholder exchange: '+safe(lastSync):'Open Sync settings on the home screen if not signed in.')+'</p></div>';
+ }
+ window.pvDisneySelect=id=>{selected=id;display()};
+ function commit(){persist();display()}
+ window.pvDisneyAdd=()=>{let d=document.getElementById('pvDate').value,p=document.getElementById('pvPark').value,m=document.getElementById('pvMode').value;if(!C.validDate(d)||d>C.today()||!C.parks.includes(p))return alert('Choose a valid visit date no later than today.');state().overrides[d+'|'+p]={manual:true,mode:m};commit()};
+ window.pvDisneyMode=k=>{const v=snapshot().visits.find(v=>v.date+'|'+v.park===k);if(!v)return;state().overrides[k]={...state().overrides[k],mode:v.admission==='event'?'pass':'event'};commit()};
+ window.pvDisneyExclude=k=>{if(!confirm('Exclude this visit from passholder reports? The original Park Companion log stays intact.'))return;state().overrides[k]={...state().overrides[k],mode:'excluded'};commit()};
+ window.pvDisneyRestore=k=>{state().overrides[k]={...state().overrides[k],mode:'pass'};commit()};
+ window.pvDisneyDay=d=>{const x=state().dayValues[d]||{},a=prompt('Estimated regular admission for this date (one total including park hopping; blank = default)',x.admission??'');if(a===null)return;const p=prompt('Actual parking fee avoided on this date ($); blank = none',x.parking??'');if(p===null)return;if((a.trim()&&C.amount(a)===null)||(p.trim()&&C.amount(p)===null))return alert('Enter non-negative dollar values.');state().dayValues[d]={admission:C.amount(a.trim()),parking:C.amount(p.trim())};commit()};
+ const priorOpen=openSection;openSection=function(id){if(id==='passholder'){window.activeSection=id;document.getElementById('home').classList.remove('active');document.getElementById('detail').classList.add('active');display();scrollTo(0,0);return}priorOpen(id);if(id==='book')document.getElementById('detailbody').insertAdjacentHTML('afterbegin','<button class="btn secondary" onclick="openSection(\'passholder\')">🎟️ Passholder HQ & Disney Wrapped</button>')};
+ const priorHome=renderHome;renderHome=function(){priorHome();const tiles=document.getElementById('tiles');const b=document.createElement('button');b.className='tile';b.innerHTML='<span class="emoji">🎟️</span><strong>Passholder HQ</strong><small>Visits, pass value & Disney Wrapped</small>';b.onclick=()=>openSection('passholder');tiles.append(b)};
+ if(!location.hash.startsWith('#adventure=')&&document.getElementById('home').classList.contains('active'))renderHome();
+})();
+
+</script>
+</body></html>
